@@ -39,7 +39,7 @@ from django.utils.dateparse import parse_date
 from django.template.loader import render_to_string
 from django.http import HttpResponse, Http404, FileResponse
 from weasyprint import HTML
-from .emails import send_procedure_received_email, send_procedure_rejected_email, send_procedure_approved_email
+from .emails import send_procedure_received_email, send_procedure_rejected_email, send_procedure_approved_email, send_procedure_notification_email
 
 import subprocess
 import os
@@ -114,10 +114,15 @@ class ProcedureViewSet(viewsets.ModelViewSet):
             data=request.data,
             context={"request": request},
         )
+
         serializer.is_valid(raise_exception=True)
         procedure = serializer.save()
 
+        # Correo de confirmación al solicitante
         email_sent = send_procedure_received_email(procedure)
+
+        # Notificación interna a Arbitraje
+        notification_sent = send_procedure_notification_email(procedure)
 
         return Response(
             {
@@ -126,6 +131,7 @@ class ProcedureViewSet(viewsets.ModelViewSet):
                 "code": procedure.code,
                 "status": procedure.status,
                 "email_sent": email_sent,
+                "notification_sent": notification_sent,
             },
             status=status.HTTP_201_CREATED,
         )

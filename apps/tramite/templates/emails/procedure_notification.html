@@ -1,0 +1,184 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nueva solicitud recibida</title>
+</head>
+
+<body style="margin:0; padding:0; background-color:#f1f4f8; font-family:Arial,Helvetica,sans-serif; color:#243247;">
+
+<table width="100%" cellpadding="0" cellspacing="0" border="0"
+       style="background-color:#f1f4f8; padding:35px 12px;">
+
+    <tr>
+        <td align="center">
+
+            <table width="600" cellpadding="0" cellspacing="0" border="0"
+                   style="width:100%; max-width:600px; background:#ffffff; border-radius:10px; overflow:hidden; border:1px solid #e2e8f0;">
+
+                <!-- ENCABEZADO -->
+                <tr>
+                    <td style="background:#17365d; padding:28px 32px;">
+
+                        <p style="margin:0 0 8px; font-size:11px; letter-spacing:1.8px; color:#b9cce2; text-transform:uppercase;">
+                            Cámara de Comercio de Huancayo
+                        </p>
+
+                        <h1 style="margin:0; color:#ffffff; font-size:23px; font-weight:700;">
+                            Gestión Arbitral
+                        </h1>
+
+                        <p style="margin:7px 0 0; font-size:13px; color:#d5e1ef;">
+                            Sistema de gestión de solicitudes
+                        </p>
+
+                    </td>
+                </tr>
+
+                <!-- CONTENIDO -->
+                <tr>
+                    <td style="padding:32px;">
+
+                        <!-- ETIQUETA -->
+                        <table cellpadding="0" cellspacing="0" border="0"
+                               style="margin-bottom:22px;">
+                            <tr>
+                                <td style="background:#eaf3ff; color:#1d5da8; padding:8px 13px; border-radius:20px; font-size:12px; font-weight:bold;">
+                                    ● NUEVA SOLICITUD
+                                </td>
+                            </tr>
+                        </table>
+
+                        <h2 style="margin:0 0 12px; font-size:22px; color:#17365d;">
+                            Se ha recibido una nueva solicitud
+                        </h2>
+
+                        <p style="margin:0 0 25px; font-size:14px; line-height:1.7; color:#64748b;">
+                            Se ha registrado una nueva solicitud a través de la Mesa de Partes.
+                            Se requiere su revisión y atención correspondiente.
+                        </p>
+
+                        <!-- CODIGO -->
+                        <table width="100%" cellpadding="0" cellspacing="0" border="0"
+                               style="background:#f3f7fc; border:1px solid #dce6f1; border-radius:8px; margin-bottom:25px;">
+
+                            <tr>
+                                <td style="padding:20px 22px;">
+
+                                    <p style="margin:0 0 8px; font-size:11px; color:#64748b; text-transform:uppercase; letter-spacing:1px;">
+                                        Código de trámite
+                                    </p>
+
+                                    <p style="margin:0; font-size:25px; font-weight:bold; color:#17365d; letter-spacing:1px;">
+                                        {{ procedure_code }}
+                                    </p>
+
+                                </td>
+                            </tr>
+                        </table>
+
+                        <!-- DATOS -->
+                        <h3 style="margin:0 0 15px; font-size:15px; color:#17365d;">
+                            Información de la solicitud
+                        </h3>
+
+                        <table width="100%" cellpadding="0" cellspacing="0" border="0">
+
+                            <tr>
+                                <td style="padding:12px 0; border-bottom:1px solid #edf0f4; width:35%; font-size:13px; color:#64748b;">
+                                    Solicitante
+                                </td>
+                                <td style="padding:12px 0; border-bottom:1px solid #edf0f4; font-size:13px; font-weight:bold; color:#243247;">
+                                    {{ sender_name }}
+                                </td>
+                            </tr>
+
+                            <tr>
+                                <td style="padding:12px 0; border-bottom:1px solid #edf0f4; font-size:13px; color:#64748b;">
+                                    Correo
+                                </td>
+                                <td style="padding:12px 0; border-bottom:1px solid #edf0f4; font-size:13px; color:#243247;">
+                                    {{ sender_email }}
+                                </td>
+                            </tr>
+
+                            <tr>
+                                <td style="padding:12px 0; border-bottom:1px solid #edf0f4; font-size:13px; color:#64748b;">
+                                    Asunto
+                                </td>
+                                <td style="padding:12px 0; border-bottom:1px solid #edf0f4; font-size:13px; color:#243247;">
+                                    {{ subject }}
+                                </td>
+                            </tr>
+
+                            <tr>
+                                <td style="padding:12px 0; border-bottom:1px solid #edf0f4; font-size:13px; color:#64748b;">
+                                    Estado
+                                </td>
+                                <td style="padding:12px 0; border-bottom:1px solid #edf0f4; font-size:13px; color:#15803d; font-weight:bold;">
+                                    {{ status }}
+                                </td>
+                            </tr>
+
+                            <tr>
+                                <td style="padding:12px 0; font-size:13px; color:#64748b;">
+                                    Fecha de registro
+                                </td>
+                                <td style="padding:12px 0; font-size:13px; color:#243247;">
+                                    {{ created_at }}
+                                </td>
+                            </tr>
+
+                        </table>
+
+                        <!-- AVISO -->
+                        <table width="100%" cellpadding="0" cellspacing="0" border="0"
+                               style="margin-top:28px; background:#fff8e8; border-left:4px solid #e9a23b;">
+
+                            <tr>
+                                <td style="padding:15px 17px;">
+                                    <p style="margin:0; font-size:13px; line-height:1.6; color:#805b19;">
+                                        <strong>Importante:</strong> Se ha generado una nueva solicitud.
+                                        Por favor, ingrese al sistema de Gestión Arbitral para revisar
+                                        la documentación y realizar las acciones correspondientes.
+                                    </p>
+                                </td>
+                            </tr>
+
+                        </table>
+
+                    </td>
+                </tr>
+
+                <!-- PIE -->
+                <tr>
+                    <td style="background:#f8fafc; border-top:1px solid #e8edf3; padding:22px 32px;">
+
+                        <p style="margin:0 0 6px; font-size:13px; font-weight:bold; color:#17365d;">
+                            Mesa de Partes – Gestión Arbitral
+                        </p>
+
+                        <p style="margin:0; font-size:11px; line-height:1.7; color:#94a3b8;">
+                            Cámara de Comercio de Huancayo<br>
+                            Notificación automática del sistema.<br>
+                            Por favor, no responda directamente a este mensaje.
+                        </p>
+
+                    </td>
+                </tr>
+
+            </table>
+
+            <p style="margin:18px 0 0; font-size:10px; color:#a0aab8;">
+                © Cámara de Comercio de Huancayo
+            </p>
+
+        </td>
+    </tr>
+
+</table>
+
+</body>
+</html>

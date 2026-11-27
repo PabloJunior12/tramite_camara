@@ -3,7 +3,7 @@ import logging
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
-
+from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 def send_procedure_approved_email(procedure):
@@ -141,6 +141,57 @@ def send_procedure_received_email(procedure):
     except Exception:
         logger.exception(
             "Error enviando correo de recepción del trámite %s",
+            procedure.pk,
+        )
+        return False
+
+def send_procedure_notification_email(procedure):
+
+    recipient = "arbitraje2@camarahuancayo.org.pe"
+
+    context = {
+        "sender_name": procedure.sender_name or "No especificado",
+        "sender_email": procedure.sender_email or "No especificado",
+        "procedure_code": procedure.code,
+        "subject": procedure.subject,
+        "status": procedure.get_status_display(),
+        "created_at": timezone.localtime(
+            procedure.created_at
+        ).strftime("%d/%m/%Y %H:%M"),
+    }
+
+    text_body = (
+        "Se ha recibido una nueva solicitud.\n\n"
+        f"Código: {procedure.code}\n"
+        f"Solicitante: {context['sender_name']}\n"
+        f"Correo: {context['sender_email']}\n"
+        f"Asunto: {procedure.subject}\n"
+        f"Estado: {context['status']}\n"
+        f"Fecha: {context['created_at']}\n\n"
+        "Ingrese al sistema de Gestión Arbitral para revisar la solicitud."
+    )
+
+    html_body = render_to_string(
+        "emails/procedure_notification.html",
+        context,
+    )
+
+    try:
+        email = EmailMultiAlternatives(
+            subject=f"🔔 Nueva solicitud recibida — {procedure.code}",
+            body=text_body,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[recipient],
+        )
+
+        email.attach_alternative(html_body, "text/html")
+        email.send(fail_silently=False)
+
+        return True
+
+    except Exception:
+        logger.exception(
+            "Error notificando nueva solicitud. Trámite: %s",
             procedure.pk,
         )
         return False
