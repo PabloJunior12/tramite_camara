@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError as DRFValidationError
 from django.db import transaction
 from django.utils import timezone
 from django.core.management import call_command
@@ -26,9 +27,13 @@ from django.db.models.functions import TruncMonth, Coalesce
 from rest_framework.filters import SearchFilter
 from .models import Company, Procedure, ArbitrationCase, CaseSequence, SystemBackup, GlobalBackup, Subject, CaseParty, CaseFile, CaseMeeting, CasePartyLawyer, CaseBudget, CasePayment, Specialty, ProceduralStage, CaseLocation, CaseObservation, CaseNotification
 from .serializers import CompanySerializer, GlobalBackupSerializer, SystemBackupSerializer, ProcedureCreateSerializer, ArbitrationCaseListSerializer, FinancePaymentSerializer, UpdateCasePartySerializer, SubjectSerializer, ProcedureListSerializer, CaseMeetingSerializer, ArbitrationCaseSerializer, CaseFileSerializer, CreateCasePartySerializer, CasePartyLawyerSerializer, AssignLawyerSerializer, CasePaymentVoidSerializer, CaseBudgetReadSerializer, CaseBudgetWriteSerializer, CasePaymentReadSerializer, CasePaymentCreateSerializer, SpecialtySerializer, ProceduralStageSerializer, CaseLocationSerializer, CaseObservationSerializer, CaseNotificationSerializer
+from .models import Company, Procedure, ProcedureEvaluation, ProcedureOpinion, ProcedurePayment, ArbitrationCase, CaseSequence, SystemBackup, GlobalBackup, Subject, CaseParty, CaseFile, CaseMeeting, CasePartyLawyer, CaseBudget, CasePayment, Specialty, ProceduralStage, CaseLocation, CaseObservation, CaseNotification
+from .serializers import CompanySerializer, GlobalBackupSerializer, SystemBackupSerializer, ProcedureCreateSerializer, ProcedureReviewSubmissionSerializer,  ArbitrationCaseListSerializer, FinancePaymentSerializer, UpdateCasePartySerializer, SubjectSerializer, ProcedureListSerializer, CaseMeetingSerializer, ArbitrationCaseSerializer, CaseFileSerializer, CreateCasePartySerializer, CasePartyLawyerSerializer, AssignLawyerSerializer, CasePaymentVoidSerializer, CaseBudgetReadSerializer, CaseBudgetWriteSerializer, CasePaymentReadSerializer, CasePaymentCreateSerializer, SpecialtySerializer, ProceduralStageSerializer, CaseLocationSerializer, CaseObservationSerializer, CaseNotificationSerializer
 from .utils import ProcedureFilter
 from .services import create_arbitration_case
+from .services import create_arbitration_case, start_procedure_review, submit_procedure_review
 from django.core.exceptions import ValidationError
+
 from django_filters.rest_framework import DjangoFilterBackend
 from django.shortcuts import get_object_or_404
 User = get_user_model()
@@ -39,7 +44,7 @@ from django.utils.dateparse import parse_date
 from django.template.loader import render_to_string
 from django.http import HttpResponse, Http404, FileResponse
 from weasyprint import HTML
-from .emails import send_procedure_received_email, send_procedure_rejected_email, send_procedure_approved_email, send_procedure_notification_email
+from .emails import send_procedure_received_email, send_procedure_notification_email, send_procedure_evaluated_email
 
 import subprocess
 import os
@@ -109,110 +114,285 @@ class ProcedureViewSet(viewsets.ModelViewSet):
         return super().get_permissions()
 
     def create(self, request, *args, **kwargs):
-
-        serializer = self.get_serializer(
-            data=request.data,
-            context={"request": request},
-        )
-
+        serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         procedure = serializer.save()
 
-        # Correo de confirmación al solicitante
-        email_sent = send_procedure_received_email(procedure)
-
-        # Notificación interna a Arbitraje
-        notification_sent = send_procedure_notification_email(procedure)
+        transaction.on_commit(lambda: send_procedure_received_email(procedure))
+        transaction.on_commit(lambda: send_procedure_notification_email(procedure))
 
         return Response(
             {
-                "message": "Trámite registrado exitosamente.",
-                "id": procedure.id,
+                "message": "Solicitud registrada exitosamente.",
+                "id": procedure.pk,
                 "code": procedure.code,
                 "status": procedure.status,
-                "email_sent": email_sent,
-                "notification_sent": notification_sent,
+                "created_at": procedure.created_at,
+                "is_virtual": procedure.is_virtual,
             },
             status=status.HTTP_201_CREATED,
         )
-            
-    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated])
-    def reject(self, request, pk=None):
-        procedure = self.get_object()
-        reason = request.data.get("reason", "").strip()
 
-        if not reason:
-            raise ValidationError({
-                "reason": "Indica el motivo del rechazo."
-            })
+    def _assert_review_role(self, request):
+        if not (request.user.is_superuser or getattr(request.user, "role", None) in {"STAFF", "ADMIN"}):
+            raise PermissionDenied("Solo funcionarios autorizados pueden revisar solicitudes.")
 
-        procedure.status = Procedure.Status.REJECTED
-        procedure.rejection_reason = reason
-        procedure.review_observation = None
-        procedure.reviewed_at = timezone.now()
-        procedure.reviewed_by = request.user
-        procedure.save()
+    @action(detail=True, methods=["post"], url_path="start-review", permission_classes=[IsAuthenticated])
+    def start_review(self, request, pk=None):
+        self._assert_review_role(request)
+        try:
+            procedure = start_procedure_review(pk, request.user)
+        except ValidationError as exc:
+            raise DRFValidationError(getattr(exc, "message_dict", exc.messages))
+        return Response({
+            "id": procedure.pk,
+            "status": procedure.status,
+            "reviewed_by": procedure.reviewed_by_id,
+            "reviewed_at": procedure.reviewed_at,
+            "review_deadline": procedure.review_deadline,
+        })
 
-        email_sent = send_procedure_rejected_email(procedure)
+    @transaction.atomic
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="evaluate",
+        permission_classes=[IsAuthenticated],
+    )
+    def evaluate(self, request, pk=None):
+        self._assert_review_role(request)
+
+        # Bloquea la solicitud para evitar envíos duplicados en reintentos simultáneos.
+        procedure_id = self.get_object().pk
+        procedure = Procedure.objects.select_for_update().get(pk=procedure_id)
+        is_new_evaluation = procedure.status == Procedure.Status.UNDER_REVIEW
+
+        serializer = ProcedureReviewSubmissionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            evaluation, opinion, payment = submit_procedure_review(
+                pk,
+                request.user,
+                serializer.validated_data["result"],
+                serializer.validated_data.get("observation", ""),
+                serializer.validated_data["opinion_file"],
+                serializer.validated_data["amount"],
+            )
+        except ValidationError as exc:
+            raise DRFValidationError(
+                getattr(exc, "message_dict", exc.messages)
+            )
+
+        if is_new_evaluation:
+            transaction.on_commit(
+                lambda p=evaluation.procedure, e=evaluation, pay=payment:
+                    send_procedure_evaluated_email(p, e, pay)
+            )
 
         return Response(
             {
-                "message": (
-                    "Trámite rechazado y correo enviado al usuario."
-                    if email_sent
-                    else "Trámite rechazado, pero no se pudo enviar el correo."
-                ),
-                "status": procedure.status,
-                "reason": procedure.rejection_reason,
-                "email_sent": email_sent,
+                "evaluation": {
+                    "id": evaluation.pk,
+                    "result": evaluation.result,
+                    "observation": evaluation.observation,
+                    "evaluated_by": evaluation.evaluated_by_id,
+                    "evaluated_at": evaluation.evaluated_at,
+                },
+                "opinion": {
+                    "id": opinion.pk,
+                    "created_at": opinion.created_at,
+                },
+                "payment": {
+                    "amount": payment.amount,
+                    "status": payment.status,
+                    "status_display": payment.get_status_display(),
+                },
+                "status": evaluation.procedure.status,
             },
-            status=status.HTTP_200_OK,
+            status=status.HTTP_201_CREATED,
+        )
+    
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="download-opinion",
+        permission_classes=[AllowAny]
+    )
+    def download_opinion(self, request):
+
+        code = request.query_params.get("code", "").strip()
+
+        if not code:
+            raise DRFValidationError({
+                "code": "Ingresa el código de solicitud."
+            })
+
+        procedure = get_object_or_404(
+            Procedure,
+            code__iexact=code,
+            is_annulled=False
         )
 
-    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated])
-    def approve(self, request, pk=None):
-        procedure = self.get_object()
+        payment = procedure.payments.filter(
+            status=ProcedurePayment.Status.PAID
+        ).order_by("-created_at").first()
 
-        allowed_statuses = [
-            Procedure.Status.RECEIVED,
-            Procedure.Status.UNDER_REVIEW,
-            Procedure.Status.OBSERVED,
-        ]
-
-        if procedure.status not in allowed_statuses:
-            return Response(
-                {
-                    "error": (
-                        "Este trámite no puede aprobarse "
-                        "desde su estado actual."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+        if payment is None:
+            raise PermissionDenied(
+                "Para descargar la opinión debes realizar el pago correspondiente."
             )
 
-        procedure.status = Procedure.Status.APPROVED
-        procedure.reviewed_at = timezone.now()
-        procedure.reviewed_by = request.user
-        procedure.save(
-            update_fields=[
-                "status",
-                "reviewed_at",
-                "reviewed_by",
-            ]
+        opinion = procedure.opinions.order_by(
+            "-created_at"
+        ).first()
+
+        if opinion is None:
+            raise DRFValidationError(
+                "La solicitud todavía no tiene una opinión emitida."
+            )
+
+        response = FileResponse(
+            opinion.file.open("rb"),
+            content_type="application/pdf"
         )
 
-        email_sent = send_procedure_approved_email(procedure)
+        response["Content-Disposition"] = (
+            'attachment; filename="opinion.pdf"'
+        )
+
+        response["Cache-Control"] = "private, no-store"
+
+        return response
+        
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="lookup",
+        permission_classes=[AllowAny]
+    )
+    def lookup(self, request):
+        code = request.query_params.get("code", "").strip()
+
+        if not code:
+            raise DRFValidationError({
+                "code": "Ingresa el código de solicitud."
+            })
+
+        procedure = get_object_or_404(
+            Procedure,
+            code__iexact=code,
+            is_annulled=False
+        )
+
+        evaluation = procedure.evaluations.first()
+
+        payment = procedure.payments.order_by(
+            "-created_at"
+        ).first()
+
+        opinion = procedure.opinions.order_by(
+            "-created_at"
+        ).first()
+
+        opinion_issued = opinion is not None
+
+        payment_confirmed = (
+            payment is not None
+            and payment.status == ProcedurePayment.Status.PAID
+        )
+
+        can_download_opinion = (
+            opinion_issued and payment_confirmed
+        )
 
         return Response({
-            "message": (
-                "Trámite aprobado y correo enviado al usuario."
-                if email_sent
-                else "Trámite aprobado, pero no se pudo enviar el correo."
-            ),
-            "status": procedure.status,
             "code": procedure.code,
-            "email_sent": email_sent,
+            "created_at": procedure.created_at,
+            "status": procedure.status,
+            "status_display": procedure.get_status_display(),
+
+            "review_deadline": procedure.review_deadline,
+
+            "evaluation_result": evaluation.result if evaluation else None,
+            "evaluation_result_display": (
+                evaluation.get_result_display()
+                if evaluation else None
+            ),
+
+            "opinion_issued": opinion_issued,
+
+            "payment": ({
+                "amount": payment.amount,
+                "status": payment.status,
+                "status_display": payment.get_status_display(),
+            } if payment else None),
+
+            "payment_required": opinion_issued and not payment_confirmed,
+            "can_download_opinion": can_download_opinion,
         })
+
+    @transaction.atomic
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="update-payment",
+        permission_classes=[IsAuthenticated]
+    )
+    def update_payment(self, request, pk=None):
+        procedure = Procedure.objects.select_for_update().get(pk=pk)
+
+        paid = request.data.get("paid")
+
+        if not isinstance(paid, bool):
+            return Response(
+                {"detail": "Debe indicar si el pago está realizado."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        payment = (
+            ProcedurePayment.objects
+            .select_for_update()
+            .filter(procedure=procedure)
+            .order_by("-pk")
+            .first()
+        )
+
+        if not payment:
+            return Response(
+                {"detail": "Este procedimiento no tiene un registro de pago."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        if payment.status == ProcedurePayment.Status.PAID and not paid:
+            return Response(
+                {"detail": "El pago ya fue confirmado y no puede revertirse."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Actualizar pago
+        payment.status = (
+            ProcedurePayment.Status.PAID
+            if paid
+            else ProcedurePayment.Status.PENDING
+        )
+        payment.save(update_fields=["status"])
+
+        # Actualizar estado del procedimiento
+        procedure.status = (
+            Procedure.Status.CLOSED
+            if paid
+            else Procedure.Status.PAYMENT_PENDING
+        )
+        procedure.save(update_fields=["status"])
+
+        return Response({
+            "message": "Estado del pago actualizado correctamente.",
+            "payment_status": payment.status,
+            "procedure_status": procedure.status,
+            "paid": paid
+        })
+    
 
     @action(detail=False, methods=["get"], url_path="dashboard")
     def dashboard(self, request):
@@ -232,17 +412,10 @@ class ProcedureViewSet(viewsets.ModelViewSet):
                 filter=Q(status=Procedure.Status.RECEIVED)
             ),
 
-            # Solicitudes aprobadas
-            approved=Count(
-                "id",
-                filter=Q(status=Procedure.Status.APPROVED)
-            ),
-
-            # Solicitudes rechazadas
-            rejected=Count(
-                "id",
-                filter=Q(status=Procedure.Status.REJECTED)
-            ),
+            under_review=Count("id", filter=Q(status=Procedure.Status.UNDER_REVIEW)),
+            evaluated=Count("id", filter=Q(status=Procedure.Status.EVALUATED)),
+          
+            closed=Count("id", filter=Q(status=Procedure.Status.CLOSED)),
 
         )
 
@@ -315,6 +488,30 @@ class ArbitrationCaseViewSet(viewsets.ModelViewSet):
 
         return Response(serializer.data)
 
+    @action(detail=False, methods=["get"], url_path="lookup", permission_classes=[AllowAny])
+    def lookup(self, request):
+        code = request.query_params.get("code", "").strip()
+        if not code:
+            raise DRFValidationError({"code": "Ingresa el código de solicitud."})
+
+        procedure = get_object_or_404(Procedure, code__iexact=code, is_annulled=False)
+        evaluation = procedure.evaluations.first()
+        payment = procedure.payments.order_by("-created_at").first()
+        return Response({
+            "code": procedure.code,
+            "created_at": procedure.created_at,
+            "status": procedure.status,
+            "status_display": procedure.get_status_display(),
+            "review_deadline": procedure.review_deadline,
+            "evaluation_result": evaluation.result if evaluation else None,
+            "evaluation_result_display": evaluation.get_result_display() if evaluation else None,
+            "payment": ({
+                "amount": payment.amount,
+                "status": payment.status,
+                "status_display": payment.get_status_display(),
+            } if payment else None),
+            "opinion_issued": procedure.opinions.exists(),
+        })
     @action(detail=False, methods=["get"], url_path="dashboard")
     def dashboard(self, request):
 

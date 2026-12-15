@@ -6,99 +6,6 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 logger = logging.getLogger(__name__)
 
-def send_procedure_approved_email(procedure):
-    recipient = procedure.sender_email
-
-    if not recipient:
-        return False
-
-    context = {
-        "sender_name": procedure.sender_name or "usuario",
-        "procedure_code": procedure.code,
-        "subject": procedure.subject,
-        "status": procedure.get_status_display(),
-    }
-
-    text_body = (
-        f"Estimado(a) {context['sender_name']}:\n\n"
-        "Le informamos que su solicitud ha sido aprobada.\n\n"
-        f"Código de trámite: {procedure.code}\n"
-        f"Asunto: {procedure.subject}\n"
-        f"Estado: {procedure.get_status_display()}\n\n"
-        "Conserve este mensaje para futuras consultas.\n\n"
-        "Mesa de Partes"
-    )
-
-    html_body = render_to_string(
-        "emails/procedure_approved.html",
-        context,
-    )
-
-    try:
-        email = EmailMultiAlternatives(
-            subject=f"Solicitud aprobada — {procedure.code}",
-            body=text_body,
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            to=[recipient],
-        )
-        email.attach_alternative(html_body, "text/html")
-        email.send(fail_silently=False)
-        return True
-    except Exception:
-        logger.exception(
-            "Error enviando correo de aprobación del trámite %s",
-            procedure.pk,
-        )
-        return False
-
-def send_procedure_rejected_email(procedure):
-    recipient = procedure.sender_email
-
-    if not recipient:
-        return False
-
-    context = {
-        "sender_name": procedure.sender_name or "usuario",
-        "procedure_code": procedure.code,
-        "subject": procedure.subject,
-        "status": procedure.get_status_display(),
-        "rejection_reason": procedure.rejection_reason,
-    }
-
-    text_body = (
-        f"Estimado(a) {context['sender_name']}:\n\n"
-        "Le informamos que su solicitud no fue aprobada.\n\n"
-        f"Código de trámite: {procedure.code}\n"
-        f"Asunto: {procedure.subject}\n"
-        f"Estado: {procedure.get_status_display()}\n\n"
-        "Motivo del rechazo:\n"
-        f"{procedure.rejection_reason}\n\n"
-        "Si necesita realizar una consulta, comuníquese con Mesa de Partes.\n\n"
-        "Mesa de Partes"
-    )
-
-    html_body = render_to_string(
-        "emails/procedure_rejected.html",
-        context,
-    )
-
-    try:
-        email = EmailMultiAlternatives(
-            subject=f"Actualización de solicitud — {procedure.code}",
-            body=text_body,
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            to=[recipient],
-        )
-        email.attach_alternative(html_body, "text/html")
-        email.send(fail_silently=False)
-        return True
-    except Exception:
-        logger.exception(
-            "Error enviando correo de rechazo del trámite %s",
-            procedure.pk,
-        )
-        return False
-
 def send_procedure_received_email(procedure):
 
     recipient = procedure.sender_email
@@ -192,6 +99,61 @@ def send_procedure_notification_email(procedure):
     except Exception:
         logger.exception(
             "Error notificando nueva solicitud. Trámite: %s",
+            procedure.pk,
+        )
+        return False
+
+def send_procedure_evaluated_email(procedure, evaluation, payment):
+    recipient = procedure.sender_email
+    if not recipient:
+        return False
+
+    tracking_url = (
+        f"{settings.FRONTEND_URL.rstrip('/')}/seguimiento-solicitud"
+    )
+
+    context = {
+        "sender_name": procedure.sender_name or "usuario",
+        "procedure_code": procedure.code,
+        "evaluation_result": evaluation.get_result_display(),
+        "observation": evaluation.observation,
+        "status": procedure.get_status_display(),
+        "payment_amount": payment.amount,
+        "tracking_url": tracking_url,
+    }
+
+    text_body = (
+        f"Estimado(a) {context['sender_name']}:\n\n"
+        "La evaluación de su solicitud ha sido registrada.\n\n"
+        f"Código de solicitud: {procedure.code}\n"
+        f"Resultado: {context['evaluation_result']}\n"
+        f"Estado: {context['status']}\n"
+        f"Monto del pago: S/ {payment.amount}\n\n"
+        f"Seguimiento: {tracking_url}\n\n"
+        "El documento PDF de la respuesta podrá descargarse desde el "
+        "seguimiento cuando el pago haya sido confirmado.\n\n"
+        "Mesa de Partes"
+    )
+
+    try:
+        email = EmailMultiAlternatives(
+            subject=f"Respuesta a su solicitud — {procedure.code}",
+            body=text_body,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[recipient],
+        )
+        email.attach_alternative(
+            render_to_string(
+                "emails/procedure_evaluated.html",
+                context,
+            ),
+            "text/html",
+        )
+        email.send(fail_silently=False)
+        return True
+    except Exception:
+        logger.exception(
+            "Error notificando la evaluación del trámite %s",
             procedure.pk,
         )
         return False

@@ -8,8 +8,16 @@ import uuid
 import os
 
 from pathlib import Path
+from django.core.files.storage import FileSystemStorage
+from django.utils.deconstruct import deconstructible
 
 User = settings.AUTH_USER_MODEL
+@deconstructible
+class PrivateProcedureStorage(FileSystemStorage):
+    """Private storage outside MEDIA_ROOT; served through authenticated views only."""
+    def __init__(self, location=None, base_url=None):
+        location = location or str(settings.BASE_DIR / "private_media")
+        super().__init__(location=location, base_url=base_url)
 
 class GlobalBackup(models.Model):
 
@@ -143,7 +151,7 @@ class CaseLocation(models.Model):
 
         return self.name
 
-# Árbitro
+# SOLICITUD
 
 class ProcedureSequence(models.Model):
 
@@ -167,6 +175,7 @@ class ProcedureSequence(models.Model):
 class Procedure(models.Model):
 
     class AttachmentMode(models.TextChoices):
+
         ARCHIVOS = "archivos", "Archivos"
         ENLACE = "enlace", "Enlace"
 
@@ -174,11 +183,10 @@ class Procedure(models.Model):
 
         RECEIVED = "RECEIVED", "Recibida"
         UNDER_REVIEW = "UNDER_REVIEW", "En revisión"
-        OBSERVED = "OBSERVED", "Observada"
-        APPROVED = "APPROVED", "Aprobada"
-        REJECTED = "REJECTED", "Rechazada"
-        REGISTERED = "REGISTERED", "Expediente registrado"
-
+        EVALUATED = "EVALUATED", "Evaluación realizada"
+        PAYMENT_PENDING = "PAYMENT_PENDING", "Pago pendiente"
+        CLOSED = "CLOSED", "Finalizada"
+        
     # --------------------------------------------------------
     # Identificación
     # --------------------------------------------------------
@@ -255,6 +263,12 @@ class Procedure(models.Model):
     # Revisión administrativa
     # --------------------------------------------------------
 
+    # Fecha límite de revisión
+    review_deadline = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -291,6 +305,7 @@ class Procedure(models.Model):
     )
 
     class Meta:
+
         verbose_name = "Solicitud de mesa de partes"
         verbose_name_plural = "Solicitudes de mesa de partes"
         ordering = ["-created_at"]
@@ -360,6 +375,128 @@ class ProcedureFile(models.Model):
 
     def __str__(self):
         return self.filename
+
+# SOLICITUD - EVALUACION
+
+class ProcedureEvaluation(models.Model):
+
+    class Result(models.TextChoices):
+        PROCEEDS = "PROCEEDS", "Procede"
+        OBSERVABLE = "OBSERVABLE", "Subsanable"
+        UNSUBSANABLE = "UNSUBSANABLE", "Insubsanable"
+
+    procedure = models.ForeignKey(
+        Procedure,
+        on_delete=models.PROTECT,
+        related_name="evaluations"
+    )
+
+    result = models.CharField(
+        max_length=20,
+        choices=Result.choices
+    )
+
+    observation = models.TextField(
+        blank=True,
+        default=""
+    )
+
+    evaluated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="procedure_evaluations"
+    )
+
+    evaluated_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        ordering = ["-evaluated_at"]
+
+def procedure_opinion_path(instance, filename):
+    extension = Path(filename).suffix.lower()
+
+    return (
+        f"procedures/"
+        f"procedure_{instance.procedure_id}/"
+        f"opinions/"
+        f"{uuid.uuid4().hex}{extension}"
+    )
+
+class ProcedureOpinion(models.Model):
+
+    procedure = models.ForeignKey(
+        Procedure,
+        on_delete=models.PROTECT,
+        related_name="opinions"
+    )
+    file = models.FileField(
+        upload_to=procedure_opinion_path,
+        storage=PrivateProcedureStorage(),
+    )
+
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+# SOLICITUD - TARIFF
+
+# SOLICITUD - PAYMENT
+
+class ProcedurePayment(models.Model):
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pendiente"
+        PAID = "PAID", "Pagado"
+        REJECTED = "REJECTED", "Rechazado"
+        CANCELLED = "CANCELLED", "Anulado"
+
+    procedure = models.ForeignKey(
+        Procedure,
+        on_delete=models.PROTECT,
+        related_name="payments"
+    )
+
+    amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2
+    )
+
+    status = models.CharField(
+        max_length=15,
+        choices=Status.choices,
+        default=Status.PENDING
+    )
+
+    receipt = models.FileField(
+        upload_to="procedure_payments/",
+        null=True,
+        blank=True
+    )
+
+    paid_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="verified_procedure_payments"
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
 
 # MODELOS DEL EXPEDIENTE
 

@@ -6,7 +6,7 @@ from django.db import transaction
 
 from apps.user.models import User
 from decimal import Decimal
-from .models import Company, GlobalBackup, ProceduralStage, Subject, CaseLocation, SystemConfiguration, CaseNotification, SystemBackup, CaseObservation, Specialty, Procedure, ProcedureFile, ArbitrationCase, CaseSequence, CaseParty, CaseFile, CaseMeeting, CasePartyLawyer, CasePayment, CaseBudget
+from .models import Company, GlobalBackup, ProceduralStage, Subject, CaseLocation, SystemConfiguration, CaseNotification, SystemBackup, CaseObservation, Specialty, Procedure, ProcedureFile, ProcedureEvaluation, ProcedureOpinion, ProcedurePayment, ArbitrationCase, CaseSequence, CaseParty, CaseFile, CaseMeeting, CasePartyLawyer, CasePayment, CaseBudget
 from .utils import generate_procedure_code
 from .services import create_arbitration_case
 from django.utils import timezone
@@ -100,6 +100,23 @@ class CaseLocationSerializer(serializers.ModelSerializer):
         model = CaseLocation
         fields = "__all__"
 
+class ProcedurePaymentSerializer(serializers.ModelSerializer):
+
+    status_display = serializers.CharField(
+        source='get_status_display',
+        read_only=True
+    )
+
+    class Meta:
+        model = ProcedurePayment
+        fields = [
+            'id',
+            'status',
+            'status_display',
+            'amount',
+            'paid_at',
+        ]
+
 class ProcedureFileSerializer(serializers.ModelSerializer):
 
     file_name = serializers.CharField(source="filename", read_only=True)
@@ -118,106 +135,96 @@ class ProcedureFileSerializer(serializers.ModelSerializer):
 class ProcedureListSerializer(serializers.ModelSerializer):
 
     files = ProcedureFileSerializer(many=True, read_only=True)
- 
+    payment = serializers.SerializerMethodField()   
+
+    status_display = serializers.CharField(
+        source='get_status_display',
+        read_only=True
+    )
+
     class Meta:
         model = Procedure
         fields = '__all__'
 
+    def get_payment(self, obj):
+        payment = obj.payments.order_by('-id').first()
+
+        if not payment:
+            return None
+
+        return ProcedurePaymentSerializer(payment).data
+
+class ProcedureReviewSubmissionSerializer(serializers.Serializer):
+    result = serializers.ChoiceField(choices=ProcedureEvaluation.Result.choices)
+    observation = serializers.CharField(required=False, allow_blank=True, default="")
+    opinion_file = serializers.FileField()
+    amount = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal("0.01"))
+
+    def validate(self, attrs):
+        if attrs["result"] != ProcedureEvaluation.Result.PROCEEDS and not attrs["observation"].strip():
+            raise serializers.ValidationError({"observation": "Indica la fundamentación de la evaluación."})
+        uploaded = attrs["opinion_file"]
+        if not uploaded.name.lower().endswith(".pdf") or uploaded.size > 20 * 1024 * 1024:
+            raise serializers.ValidationError({"opinion_file": "Adjunta un PDF válido de hasta 20 MB."})
+        if uploaded.read(5) != b"%PDF-":
+            raise serializers.ValidationError({"opinion_file": "El archivo no tiene una cabecera PDF válida."})
+        uploaded.seek(0)
+        return attrs
+
 class ProcedureCreateSerializer(serializers.Serializer):
 
-    # Documento
     subject = serializers.CharField(max_length=255)
     request_detail = serializers.CharField()
-
-    # Remitente
-    sender_dni = serializers.CharField(required=False,allow_blank=True,max_length=20)
+    sender_dni = serializers.CharField(required=False, allow_blank=True, max_length=20)
     sender_name = serializers.CharField(max_length=255)
-    sender_representante = serializers.CharField(required=False,allow_blank=True,max_length=255)
-    sender_phone = serializers.CharField(required=False,allow_blank=True,max_length=30)
-    sender_email = serializers.EmailField(required=False,allow_blank=True)
-
-    # Adjuntos
+    sender_representante = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    sender_phone = serializers.CharField(required=False, allow_blank=True, max_length=30)
+    sender_email = serializers.EmailField(required=False, allow_blank=True)
     enlaceArchivos = serializers.URLField(required=False, allow_blank=True, allow_null=True, max_length=2048)
-
     modoAdjuntos = serializers.ChoiceField(choices=Procedure.AttachmentMode.choices, required=True)
-
-    # Tipo de presentación
     is_virtual = serializers.BooleanField(default=True)
+
+    MAX_FILE_SIZE = 20 * 1024 * 1024
 
     def validate(self, data):
         request = self.context.get("request")
-
         if request is None:
-            raise serializers.ValidationError(
-                "No se encontró la solicitud."
-            )
-
-        modo = data.get("modoAdjuntos")
-        enlace = data.get("enlaceArchivos")
+            raise serializers.ValidationError("No se encontró la solicitud.")
         files = request.FILES.getlist("files")
-
-        if data.get("is_virtual", True):
-            if modo == Procedure.AttachmentMode.ENLACE and not enlace:
-                raise serializers.ValidationError({
-                    "enlaceArchivos": "Debe ingresar el enlace a sus documentos."
-                })
-
-            if modo == Procedure.AttachmentMode.ARCHIVOS and not files:
-                raise serializers.ValidationError({
-                    "files": "Debe adjuntar al menos un archivo."
-                })
-
+        mode = data["modoAdjuntos"]
+        virtual = data.get("is_virtual", True)
+        if virtual and mode == Procedure.AttachmentMode.ENLACE and not data.get("enlaceArchivos"):
+            raise serializers.ValidationError({"enlaceArchivos": "Debe ingresar el enlace a sus documentos."})
+        if virtual and mode == Procedure.AttachmentMode.ARCHIVOS and not files:
+            raise serializers.ValidationError({"files": "Debe adjuntar al menos un archivo."})
+        if mode == Procedure.AttachmentMode.ENLACE and files:
+            raise serializers.ValidationError({"files": "No adjunte archivos cuando use un enlace."})
+        for uploaded in files:
+            if uploaded.size > self.MAX_FILE_SIZE:
+                raise serializers.ValidationError({"files": f"{uploaded.name} supera el límite de 20 MB."})
+            if not uploaded.name or not uploaded.name.lower().endswith((".pdf", ".doc", ".docx", ".xls", ".xlsx", ".jpg", ".jpeg", ".png")):
+                raise serializers.ValidationError({"files": f"Tipo de archivo no permitido: {uploaded.name}."})
         return data
 
     @transaction.atomic
     def create(self, validated_data):
-
         request = self.context["request"]
-
-        try:
-
-            files = request.FILES.getlist("files")
-
-            is_virtual = validated_data.get("is_virtual",False)
-
-            # 1. Crear el trámite con estado inicial.
-            procedure = Procedure.objects.create(
-                **validated_data,
-                code=None,
-                status=Procedure.Status.RECEIVED,
+        files = request.FILES.getlist("files")
+        procedure = Procedure.objects.create(
+            **validated_data,
+            code=None,
+            status=Procedure.Status.RECEIVED,
+        )
+        for uploaded in files:
+            ProcedureFile.objects.create(
+                procedure=procedure,
+                file=uploaded,
+                original_name=uploaded.name[:255],
             )
-
-
-            # 2. Guardar los archivos adjuntos
-            for file in files:
-                ProcedureFile.objects.create(
-                    procedure=procedure,
-                    file=file,
-                    original_name=file.name,
-                )
-
-            # 3. Generar y asignar el código
-            procedure.code = generate_procedure_code()
-
-            # 4. Guardar ambos campos
-            procedure.save(
-                update_fields=["code"]
-            )
- 
-            return procedure
-
-        except serializers.ValidationError:
-            raise
-
-        except Exception:
-            logger.exception("Error registrando trámite")
-            raise serializers.ValidationError({
-                "detail": (
-                    "Ocurrió un error al registrar el trámite. "
-                    "Intente nuevamente."
-                )
-            })
-
+        procedure.code = generate_procedure_code()
+        procedure.save(update_fields=["code"])
+        return procedure
+    
 class CasePartyLawyerSerializer(serializers.ModelSerializer):
 
     lawyer = UserSerializer(read_only=True)
